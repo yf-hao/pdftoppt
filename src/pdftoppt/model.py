@@ -127,6 +127,7 @@ class TextRun:
     bold: bool = False
     italic: bool = False
     opacity: float = 1.0
+    char_bboxes: tuple[Rect, ...] | None = None
 
     def __post_init__(self) -> None:
         if not self.text:
@@ -147,6 +148,11 @@ class TextRun:
             "bold": self.bold,
             "italic": self.italic,
             "opacity": self.opacity,
+            "char_bboxes": (
+                [bbox.to_dict() for bbox in self.char_bboxes]
+                if self.char_bboxes is not None
+                else None
+            ),
         }
 
     @classmethod
@@ -161,6 +167,11 @@ class TextRun:
             bold=bool(value.get("bold", False)),
             italic=bool(value.get("italic", False)),
             opacity=float(value.get("opacity", 1.0)),
+            char_bboxes=(
+                tuple(Rect.from_dict(bbox) for bbox in value["char_bboxes"])
+                if value.get("char_bboxes") is not None
+                else None
+            ),
         )
 
 

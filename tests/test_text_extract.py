@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import fitz
+import pytest
 
 from pdftoppt.text_extract import extract_text_elements
 
@@ -41,6 +42,23 @@ def test_page_40_preserves_code_role_styles_and_run_bboxes() -> None:
     assert all(run.bbox is not None for run in code_runs)
     assert len({run.color for run in code_runs}) > 1
     assert len({run.font_family for run in code_runs}) > 1
+
+
+def test_page_40_preserves_arrow_character_geometry() -> None:
+    with fitz.open(PDF_PATH) as document:
+        elements = extract_text_elements(document[39], 40)
+
+    arrow_runs = [
+        run
+        for element in elements
+        for line in element.lines
+        for run in line.runs
+        if run.text == "←"
+    ]
+
+    assert len(arrow_runs) == 2
+    assert all(run.char_bboxes and len(run.char_bboxes) == 1 for run in arrow_runs)
+    assert arrow_runs[0].char_bboxes[0].width == pytest.approx(36.025, abs=0.01)
 
 
 def test_page_21_keeps_overlay_code_above_background_code() -> None:
