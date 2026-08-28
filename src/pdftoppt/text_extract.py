@@ -57,6 +57,8 @@ def _text_z_order(
             normalized_span_text = "".join(str(span.get("text", "")).split())
             if span_bbox is None or not normalized_span_text:
                 continue
+            exact_matches: list[tuple[float, int]] = []
+            partial_matches: list[tuple[float, int]] = []
             for trace in text_trace:
                 trace_text = "".join(
                     chr(int(character[0]))
@@ -65,22 +67,18 @@ def _text_z_order(
                 )
                 normalized_trace_text = "".join(trace_text.split())
                 bbox = trace.get("bbox")
-                if (
-                    not normalized_trace_text
-                    or not bbox
-                    or len(bbox) != 4
-                    or (
-                        normalized_span_text != normalized_trace_text
-                        and (
-                            len(normalized_span_text) < 2
-                            or len(normalized_trace_text) < 2
-                        )
+                if not normalized_trace_text or not bbox or len(bbox) != 4:
+                    continue
+                exact_match = normalized_span_text == normalized_trace_text
+                partial_match = (
+                    len(normalized_span_text) >= 2
+                    and len(normalized_trace_text) >= 2
+                    and (
+                        normalized_span_text in normalized_trace_text
+                        or normalized_trace_text in normalized_span_text
                     )
-                    or (
-                        normalized_span_text not in normalized_trace_text
-                        and normalized_trace_text not in normalized_span_text
-                    )
-                ):
+                )
+                if not exact_match and not partial_match:
                     continue
                 trace_bbox = Rect(*[float(value) for value in bbox])
                 overlap_width = min(span_bbox.x1, trace_bbox.x1) - max(
@@ -94,8 +92,20 @@ def _text_z_order(
                 overlap = overlap_width * overlap_height
                 span_area = max(0.01, span_bbox.width * span_bbox.height)
                 trace_area = max(0.01, trace_bbox.width * trace_bbox.height)
-                if overlap / span_area >= 0.5 and overlap / trace_area >= 0.5:
-                    matching_trace.append(int(trace.get("seqno", fallback)))
+                span_ratio = overlap / span_area
+                trace_ratio = overlap / trace_area
+                minimum_ratio = 0.5 if exact_match else 0.8
+                if span_ratio < minimum_ratio or trace_ratio < minimum_ratio:
+                    continue
+                score = span_ratio + trace_ratio
+                candidate = (score, int(trace.get("seqno", fallback)))
+                if exact_match:
+                    exact_matches.append(candidate)
+                else:
+                    partial_matches.append(candidate)
+            candidates = exact_matches or partial_matches
+            if candidates:
+                matching_trace.append(max(candidates)[1])
         if matching_trace:
             return max(matching_trace)
     if bbox_log is None:

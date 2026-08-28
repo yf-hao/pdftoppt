@@ -2,10 +2,51 @@ from pathlib import Path
 
 import fitz
 
-from pdftoppt.text_extract import extract_text_elements
+from pdftoppt.model import Rect
+from pdftoppt.text_extract import _text_z_order, extract_text_elements
 
 
 PDF_PATH = Path("第4章.pdf")
+
+
+def _trace(
+    text: str,
+    seqno: int,
+    bbox: tuple[float, float, float, float],
+) -> dict:
+    return {
+        "seqno": seqno,
+        "bbox": bbox,
+        "chars": [
+            (ord(character), 0, 0, [bbox[0], bbox[1], bbox[2], bbox[3]])
+            for character in text
+        ],
+    }
+
+
+def test_text_z_order_prefers_exact_trace_over_overlapping_prefix() -> None:
+    span_text = "单行注释：日常标注，简洁"
+    trace = _trace(span_text, 19, (86.58, 234.26, 278.58, 250.26))
+    overlapping_later_trace = _trace(
+        f"{span_text}高效",
+        50,
+        (82.2, 230.63, 362.2, 250.63),
+    )
+
+    z_order = _text_z_order(
+        Rect(86.58, 234.26, 278.58, 250.26),
+        None,
+        0,
+        text_spans=[
+            {
+                "text": span_text,
+                "bbox": [86.58, 234.26, 278.58, 250.26],
+            }
+        ],
+        text_trace=[trace, overlapping_later_trace],
+    )
+
+    assert z_order == 19
 
 
 def test_page_40_text_matches_structured_pdf_text() -> None:
