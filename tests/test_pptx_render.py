@@ -1,0 +1,320 @@
+from pathlib import Path
+import shutil
+from zipfile import ZipFile
+
+import aspose.slides_foss as slides
+import fitz
+from lxml import etree
+import pytest
+
+from pdftoppt.pdf_model import page_to_model
+from pdftoppt.fallback import materialize_fallbacks
+from pdftoppt.model import (
+    DocumentModel,
+    ImageElement,
+    Rect,
+    ShapeElement,
+    TableElement,
+    TextLine,
+    TextRun,
+)
+from pdftoppt.pptx_render import (
+    _line_segments,
+    _rounded_rect_adjustment,
+    render_document,
+    render_page,
+)
+from pdftoppt.table_ocr import recover_page_tables
+
+
+PDF_PATH = Path("第4章.pdf")
+
+
+def test_render_page_40_creates_reopenable_pptx_with_editable_text(tmp_path: Path) -> None:
+    output = tmp_path / "page-40.pptx"
+    with fitz.open(PDF_PATH) as document:
+        model = page_to_model(document, 40)
+    render_page(model, output)
+
+    with slides.Presentation(str(output)) as presentation:
+        slide = presentation.slides[0]
+        assert slide.shapes.length == 60
+        text_values = []
+        for shape in slide.shapes:
+            text_frame = getattr(shape, "text_frame", None)
+            if text_frame is not None and text_frame.text:
+                text_values.append(text_frame.text)
+        assert any("class Pet" in value for value in text_values)
+        assert any("private final String id;" in value for value in text_values)
+
+    with ZipFile(output) as archive:
+        root = etree.fromstring(archive.read("ppt/presentation.xml"))
+    namespace = {"p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
+    slide_size = root.find("p:sldSz", namespace)
+    assert slide_size is not None
+    assert abs(int(slide_size.get("cx")) / 12_700 - model.width_pt) <= 0.5
+    assert abs(int(slide_size.get("cy")) / 12_700 - model.height_pt) <= 0.5
+
+
+def test_line_segments_add_space_after_pdf_list_markers() -> None:
+    line = TextLine(
+        bbox=Rect(0, 0, 100, 20),
+        runs=[
+            TextRun("▪", bbox=Rect(0, 0, 10, 20)),
+            TextRun("成员变量", bbox=Rect(20, 0, 80, 20)),
+        ],
+    )
+
+    segments = _line_segments(line)
+
+    assert [run.text for run in segments[0][4]] == ["▪ ", "成员变量"]
+
+
+def test_line_segments_normalize_markers_without_run_bboxes() -> None:
+    line = TextLine(
+        bbox=Rect(0, 0, 100, 20),
+        runs=[TextRun("▪"), TextRun("成员变量")],
+    )
+
+    segments = _line_segments(line)
+
+    assert [run.text for run in segments[0][4]] == ["▪ ", "成员变量"]
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        ([TextRun("▪成员", bbox=Rect(0, 0, 40, 20))], ["▪ 成员"]),
+        ([TextRun("▪", bbox=Rect(0, 0, 10, 20))], ["▪ "]),
+        (
+            [
+                TextRun("▪ ", bbox=Rect(0, 0, 10, 20)),
+                TextRun("成员", bbox=Rect(20, 0, 40, 20)),
+            ],
+            ["▪ ", "成员"],
+        ),
+    ],
+)
+def test_line_segments_keep_list_marker_spacing(
+    runs: list[TextRun],
+    expected: list[str],
+) -> None:
+    line = TextLine(bbox=Rect(0, 0, 100, 20), runs=runs)
+
+    segments = _line_segments(line)
+
+    assert [run.text for run in segments[0][4]] == expected
+
+
+def test_render_page_7_writes_shape_alpha_and_keeps_fallbacks(tmp_path: Path) -> None:
+    output = tmp_path / "page-7.pptx"
+    with fitz.open(PDF_PATH) as document:
+        page = document[6]
+        model = materialize_fallbacks(page, page_to_model(document, 7), scale=1.0)
+        transparent_shapes = [
+            element
+            for element in model.elements
+            if isinstance(element, ShapeElement)
+            and element.fill_color is not None
+            and 0 < element.fill_opacity < 1
+        ]
+    assert transparent_shapes
+    render_page(model, output)
+
+    with ZipFile(output) as archive:
+        root = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    alpha_values = [
+        int(value) for value in root.xpath('.//*[local-name()="alpha"]/@val')
+    ]
+    assert alpha_values
+    assert any(value < 100_000 for value in alpha_values)
+    assert all(0 <= value <= 100_000 for value in alpha_values)
+
+
+@pytest.mark.skipif(
+    shutil.which("tesseract") is None
+    or not Path("artifacts/tessdata/chi_sim.traineddata").is_file(),
+    reason="local Tesseract chi_sim data is not installed",
+)
+def test_render_page_105_uses_native_editable_table(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "page-105.pptx"
+    with fitz.open(PDF_PATH) as document:
+        model = page_to_model(document, 105)
+    recovered, report = recover_page_tables(
+        model,
+        tessdata_dir=Path("artifacts/tessdata"),
+        minimum_confidence=0.5,
+    )
+    assert report[0]["status"] == "replaced"
+    render_page(recovered, output)
+
+    with slides.Presentation(str(output)) as presentation:
+        tables = [
+            shape
+            for shape in presentation.slides[0].shapes
+            if type(shape).__name__ == "Table"
+        ]
+        assert len(tables) == 1
+        table = tables[0]
+        text = table.rows[1].as_i_cell_collection[0].text_frame.text
+        assert text == "animal.type"
+        assert all(
+            portion.portion_format.font_bold != slides.NullableBool.TRUE
+            for row in table.rows
+            for cell in row.as_i_cell_collection
+            for paragraph in cell.text_frame.paragraphs
+            for portion in paragraph.portions
+        )
+
+
+def test_render_page_78_only_keeps_title_text_bold(tmp_path: Path) -> None:
+    output = tmp_path / "page-78.pptx"
+    with fitz.open(PDF_PATH) as document:
+        model = page_to_model(document, 78)
+    render_page(model, output)
+
+    with slides.Presentation(str(output)) as presentation:
+        bold_texts = []
+        non_title_bold = []
+        title_shapes = ("text-0", "text-10", "text-12")
+        for shape in presentation.slides[0].shapes:
+            text_frame = getattr(shape, "text_frame", None)
+            if text_frame is None:
+                continue
+            for paragraph in text_frame.paragraphs:
+                for portion in paragraph.portions:
+                    if portion.portion_format.font_bold == slides.NullableBool.TRUE:
+                        bold_texts.append((shape.name, portion.text))
+                        if not any(title in shape.name for title in title_shapes):
+                            non_title_bold.append((shape.name, portion.text))
+        assert bold_texts
+        assert not non_title_bold
+
+
+def test_render_page_114_splits_grouped_arrows_from_annotation_text(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "page-114.pptx"
+    with fitz.open(PDF_PATH) as document:
+        model = page_to_model(document, 114)
+    render_page(model, output)
+
+    with slides.Presentation(str(output)) as presentation:
+        shapes = {
+            shape.name: shape
+            for shape in presentation.slides[0].shapes
+            if "page-114-text-" in shape.name
+        }
+        for text_id, expected in (
+            ("page-114-text-16-segment-1", "抽象方法没有方法体"),
+            ("page-114-text-17-segment-1", "可以有成员变量"),
+        ):
+            shape = shapes[text_id]
+            assert shape.text_frame.text == expected
+            assert shape.height < 30
+
+
+def test_render_page_119_preserves_small_rounded_corners(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "page-119.pptx"
+    with fitz.open(PDF_PATH) as document:
+        model = page_to_model(document, 119)
+        rounded = {
+            element.id: element
+            for element in model.elements
+            if isinstance(element, ShapeElement)
+            and element.shape_type == "rounded_rectangle"
+        }
+    assert _rounded_rect_adjustment(rounded["page-119-drawing-12"]) == 1150
+    render_page(model, output)
+
+    with ZipFile(output) as archive:
+        root = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    namespace = {
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+    }
+    rounded_shape = root.xpath(
+        './/p:cNvPr[@name="page-119-drawing-12"]/../..',
+        namespaces=namespace,
+    )[0]
+    geometry = rounded_shape.find("./p:spPr/a:prstGeom", namespace)
+    assert geometry is not None
+    assert geometry.get("prst") == "roundRect"
+    guide = geometry.find("./a:avLst/a:gd[@name='adj']", namespace)
+    assert guide is not None
+    assert guide.get("fmla") == "val 1150"
+
+
+def test_render_document_applies_rounded_corner_adjustments(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "document-119.pptx"
+    with fitz.open(PDF_PATH) as document:
+        page = page_to_model(document, 119)
+    render_document(DocumentModel(source_path=str(PDF_PATH), pages=[page]), output)
+
+    with ZipFile(output) as archive:
+        root = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    namespace = {
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+    }
+    guides = root.xpath(
+        './/p:cNvPr[contains(@name, "page-119-drawing-")]/../..'
+        '/p:spPr/a:prstGeom/a:avLst/a:gd[@name="adj"]/@fmla',
+        namespaces=namespace,
+    )
+    assert "val 1150" in guides
+
+
+def test_pages_130_and_131_render_content_as_picture_frames(
+    tmp_path: Path,
+) -> None:
+    for page_number in (130, 131):
+        output = tmp_path / f"page-{page_number}.pptx"
+        with fitz.open(PDF_PATH) as document:
+            model = page_to_model(document, page_number)
+            recovered, report = recover_page_tables(
+                model,
+                tessdata_dir=Path("artifacts/tessdata"),
+            )
+        render_page(recovered, output)
+
+        assert report[0]["classification"] == "page_content_image"
+        assert any(
+            isinstance(element, ImageElement)
+            and element.id.startswith(f"page-{page_number}-image-")
+            for element in recovered.elements
+        )
+        assert not any(isinstance(element, TableElement) for element in recovered.elements)
+        with slides.Presentation(str(output)) as presentation:
+            picture_names = {
+                shape.name
+                for shape in presentation.slides[0].shapes
+                if type(shape).__name__ == "PictureFrame"
+            }
+        assert any(name.startswith(f"page-{page_number}-image-") for name in picture_names)
+
+
+def test_render_cover_only_keeps_cover_titles_bold(tmp_path: Path) -> None:
+    output = tmp_path / "cover.pptx"
+    with fitz.open(PDF_PATH) as document:
+        model = page_to_model(document, 1)
+    render_page(model, output)
+
+    with slides.Presentation(str(output)) as presentation:
+        bold_shapes = {
+            shape.name
+            for shape in presentation.slides[0].shapes
+            if getattr(shape, "text_frame", None) is not None
+            and any(
+                portion.portion_format.font_bold == slides.NullableBool.TRUE
+                for paragraph in shape.text_frame.paragraphs
+                for portion in paragraph.portions
+            )
+        }
+    assert bold_shapes == {"page-1-text-2", "page-1-text-3"}

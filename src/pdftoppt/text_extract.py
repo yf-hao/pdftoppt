@@ -1,0 +1,260 @@
+"""Extract text blocks into the intermediate document model."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+from typing import Any
+
+import fitz
+
+from .model import Color, Rect, TextElement, TextLine, TextRun
+from .text_normalize import normalize_list_marker_spacing
+
+
+_BOLD_FLAG = 16
+_ITALIC_FLAG = 2
+_MONOSPACED_FLAG = 8
+
+
+def _span_color(value: Any) -> Color | None:
+    if value is None:
+        return None
+    color = int(value)
+    return Color(
+        red=(color >> 16) & 0xFF,
+        green=(color >> 8) & 0xFF,
+        blue=color & 0xFF,
+    )
+
+
+def _span_bbox(span: dict[str, Any]) -> Rect | None:
+    bbox = span.get("bbox")
+    if not bbox or len(bbox) != 4:
+        return None
+    return Rect(*[float(value) for value in bbox])
+
+
+def _block_bbox(block: dict[str, Any]) -> Rect:
+    bbox = block.get("bbox")
+    if not bbox or len(bbox) != 4:
+        raise ValueError("text block does not contain a valid bbox")
+    return Rect(*[float(value) for value in bbox])
+
+
+def _text_z_order(
+    block_bbox: Rect,
+    bbox_log: Iterable[tuple[Any, ...]] | None,
+    fallback: int,
+    *,
+    text_spans: Iterable[dict[str, Any]],
+    text_trace: Iterable[dict[str, Any]] | None,
+) -> int:
+    if text_trace is not None:
+        matching_trace = []
+        for span in text_spans:
+            span_bbox = _span_bbox(span)
+            normalized_span_text = "".join(str(span.get("text", "")).split())
+            if span_bbox is None or not normalized_span_text:
+                continue
+            for trace in text_trace:
+                trace_text = "".join(
+                    chr(int(character[0]))
+                    for character in trace.get("chars", [])
+                    if character
+                )
+                normalized_trace_text = "".join(trace_text.split())
+                bbox = trace.get("bbox")
+                if (
+                    not normalized_trace_text
+                    or not bbox
+                    or len(bbox) != 4
+                    or (
+                        normalized_span_text != normalized_trace_text
+                        and (
+                            len(normalized_span_text) < 2
+                            or len(normalized_trace_text) < 2
+                        )
+                    )
+                    or (
+                        normalized_span_text not in normalized_trace_text
+                        and normalized_trace_text not in normalized_span_text
+                    )
+                ):
+                    continue
+                trace_bbox = Rect(*[float(value) for value in bbox])
+                overlap_width = min(span_bbox.x1, trace_bbox.x1) - max(
+                    span_bbox.x0, trace_bbox.x0
+                )
+                overlap_height = min(span_bbox.y1, trace_bbox.y1) - max(
+                    span_bbox.y0, trace_bbox.y0
+                )
+                if overlap_width <= 0 or overlap_height <= 0:
+                    continue
+                overlap = overlap_width * overlap_height
+                span_area = max(0.01, span_bbox.width * span_bbox.height)
+                trace_area = max(0.01, trace_bbox.width * trace_bbox.height)
+                if overlap / span_area >= 0.5 and overlap / trace_area >= 0.5:
+                    matching_trace.append(int(trace.get("seqno", fallback)))
+        if matching_trace:
+            return max(matching_trace)
+    if bbox_log is None:
+        return fallback
+    for index, entry in enumerate(bbox_log):
+        if not entry or entry[0] != "fill-text" or len(entry) < 2:
+            continue
+        object_bbox = Rect(*[float(value) for value in entry[1]])
+        overlap_width = min(block_bbox.x1, object_bbox.x1) - max(
+            block_bbox.x0, object_bbox.x0
+        )
+        overlap_height = min(block_bbox.y1, object_bbox.y1) - max(
+            block_bbox.y0, object_bbox.y0
+        )
+        if overlap_width >= 0 and overlap_height >= 0:
+            return index
+    return fallback
+
+
+def _is_code_block(spans: Iterable[dict[str, Any]]) -> bool:
+    span_list = list(spans)
+    if not span_list:
+        return False
+    monospaced = sum(
+        1
+        for span in span_list
+        if int(span.get("flags", 0)) & _MONOSPACED_FLAG
+        or "mono" in str(span.get("font", "")).lower()
+        or "courier" in str(span.get("font", "")).lower()
+    )
+    return monospaced / len(span_list) >= 0.5
+
+
+def _text_run(span: dict[str, Any]) -> TextRun | None:
+    text = str(span.get("text", ""))
+    if not text:
+        return None
+    flags = int(span.get("flags", 0))
+    alpha = max(0, min(255, int(span.get("alpha", 255))))
+    return TextRun(
+        text=text,
+        bbox=_span_bbox(span),
+        font_family=str(span["font"]) if span.get("font") else None,
+        font_size_pt=(
+            float(span["size"]) if span.get("size") is not None else None
+        ),
+        color=_span_color(span.get("color")),
+        bold=bool(flags & _BOLD_FLAG),
+        italic=bool(flags & _ITALIC_FLAG),
+        opacity=alpha / 255.0,
+    )
+
+
+def _text_role(
+    page_number: int,
+    block_index: int,
+    lines: list[TextLine],
+    spans: Iterable[dict[str, Any]],
+) -> str:
+    if _is_code_block(spans):
+        return "code"
+    text = "".join(run.text for line in lines for run in line.runs).strip()
+    if not text or text.startswith(("▪", "•")) or any(mark in text for mark in ("←", "→")):
+        return "text"
+    sizes = [
+        round(run.font_size_pt, 1)
+        for line in lines
+        for run in line.runs
+        if run.font_size_pt is not None
+    ]
+    if not sizes:
+        return "text"
+    common_size, _ = Counter(sizes).most_common(1)[0]
+    if page_number == 1:
+        return "title" if block_index in (2, 3) else "text"
+    if common_size < 23.0 or len(lines) != 1:
+        return "text"
+    return "title"
+
+
+def extract_text_elements(
+    page: fitz.Page,
+    page_number: int,
+    bbox_log: Iterable[tuple[Any, ...]] | None = None,
+) -> list[TextElement]:
+    """Extract one-based page text blocks as editable text elements."""
+    if page_number < 1:
+        raise ValueError("page_number must be positive")
+
+    text_dict = page.get_text("dict")
+    text_trace = page.get_texttrace()
+    elements: list[TextElement] = []
+    for block_index, block in enumerate(text_dict.get("blocks", [])):
+        if block.get("type") != 0:
+            continue
+        lines: list[TextLine] = []
+        block_spans = [
+            span
+            for line in block.get("lines", [])
+            for span in line.get("spans", [])
+        ]
+        for line in block.get("lines", []):
+            runs = [
+                run
+                for span in line.get("spans", [])
+                if (run := _text_run(span)) is not None
+            ]
+            runs = normalize_list_marker_spacing(runs)
+            if not runs:
+                continue
+            line_bbox = line.get("bbox")
+            if not line_bbox or len(line_bbox) != 4:
+                raise ValueError(
+                    f"page {page_number} text line {block_index} has no valid bbox"
+                )
+            lines.append(
+                TextLine(
+                    bbox=Rect(*[float(value) for value in line_bbox]),
+                    runs=runs,
+                    z_order=_text_z_order(
+                        Rect(*[float(value) for value in line_bbox]),
+                        bbox_log,
+                        block_index,
+                        text_spans=[
+                            span
+                            for span in line.get("spans", [])
+                            if span.get("text")
+                        ],
+                        text_trace=text_trace,
+                    ),
+                )
+            )
+        if not lines:
+            continue
+        role = _text_role(page_number, block_index, lines, block_spans)
+        elements.append(
+            TextElement(
+                id=f"page-{page_number}-text-{block_index}",
+                bbox=_block_bbox(block),
+                z_order=_text_z_order(
+                    _block_bbox(block),
+                    bbox_log,
+                    block_index,
+                    text_spans=block_spans,
+                    text_trace=text_trace,
+                ),
+                source_ref=f"page/{page_number}/text-block/{block_index}",
+                confidence=1.0,
+                lines=lines,
+                role=role,
+            )
+        )
+    return elements
+
+
+def text_content(elements: Iterable[TextElement]) -> str:
+    """Return extracted text in source reading order."""
+    return "\n".join(
+        "".join(run.text for run in line.runs)
+        for element in elements
+        for line in element.lines
+    )

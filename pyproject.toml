@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdftoppt"
+version = "0.1.0"
+description = "Reconstruct PDF pages as high-fidelity editable PPTX slides"
+requires-python = ">=3.11"
+dependencies = [
+    "PyMuPDF==1.28.0",
+    "Pillow==12.3.0",
+    "lxml==6.1.2",
+    "aspose-slides-foss==26.8.0",
+    "PySide6==6.11.2",
+]
+
+[project.scripts]
+pdftoppt = "pdftoppt.cli:main"
+pdftoppt-inspect = "pdftoppt.inspect_pdf:main"
+pdftoppt-convert = "pdftoppt.convert:main"
+pdftoppt-gui = "pdftoppt.gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

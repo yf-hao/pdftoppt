@@ -1,0 +1,17 @@
+.DS_Store
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.pdftoppt-*/
+
+*.pdf
+*.pptx
+--*.png
+步骤.png
+artifacts/*
+!artifacts/tessdata/
+artifacts/tessdata/*
+!artifacts/tessdata/chi_sim.traineddata
