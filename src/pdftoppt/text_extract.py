@@ -10,7 +10,6 @@ import fitz
 
 from .model import Color, Rect, TextElement, TextLine, TextRun
 from .text_normalize import normalize_list_marker_spacing
-from .text_symbols import ARROW_CHARS
 
 
 _BOLD_FLAG = 16
@@ -34,62 +33,6 @@ def _span_bbox(span: dict[str, Any]) -> Rect | None:
     if not bbox or len(bbox) != 4:
         return None
     return Rect(*[float(value) for value in bbox])
-
-
-def _trace_char_bboxes(
-    span: dict[str, Any],
-    text_trace: Iterable[dict[str, Any]] | None,
-) -> tuple[Rect, ...] | None:
-    """Return exact PDF character boxes when a trace matches the span."""
-    if text_trace is None:
-        return None
-    span_text = str(span.get("text", ""))
-    span_bbox = _span_bbox(span)
-    if not span_text or span_bbox is None:
-        return None
-    best_chars: list[Any] | None = None
-    best_score = -1.0
-    span_area = max(0.01, span_bbox.width * span_bbox.height)
-    for trace in text_trace:
-        chars = trace.get("chars", [])
-        trace_text = "".join(
-            chr(int(character[0]))
-            for character in chars
-            if character
-        )
-        if trace_text != span_text:
-            continue
-        trace_bbox = trace.get("bbox")
-        if not trace_bbox or len(trace_bbox) != 4:
-            continue
-        trace_rect = Rect(*[float(value) for value in trace_bbox])
-        overlap_width = min(span_bbox.x1, trace_rect.x1) - max(
-            span_bbox.x0, trace_rect.x0
-        )
-        overlap_height = min(span_bbox.y1, trace_rect.y1) - max(
-            span_bbox.y0, trace_rect.y0
-        )
-        if overlap_width <= 0 or overlap_height <= 0:
-            continue
-        overlap = overlap_width * overlap_height
-        trace_area = max(0.01, trace_rect.width * trace_rect.height)
-        span_ratio = overlap / span_area
-        trace_ratio = overlap / trace_area
-        if span_ratio < 0.5 or trace_ratio < 0.5:
-            continue
-        score = span_ratio + trace_ratio
-        if score > best_score:
-            best_score = score
-            best_chars = list(chars)
-    if best_chars is None or len(best_chars) != len(span_text):
-        return None
-    boxes: list[Rect] = []
-    for character in best_chars:
-        bbox = character[3] if len(character) > 3 else None
-        if not bbox or len(bbox) != 4:
-            return None
-        boxes.append(Rect(*[float(value) for value in bbox]))
-    return tuple(boxes)
 
 
 def _block_bbox(block: dict[str, Any]) -> Rect:
@@ -186,11 +129,7 @@ def _is_code_block(spans: Iterable[dict[str, Any]]) -> bool:
     return monospaced / len(span_list) >= 0.5
 
 
-def _text_run(
-    span: dict[str, Any],
-    *,
-    char_bboxes: tuple[Rect, ...] | None = None,
-) -> TextRun | None:
+def _text_run(span: dict[str, Any]) -> TextRun | None:
     text = str(span.get("text", ""))
     if not text:
         return None
@@ -207,7 +146,6 @@ def _text_run(
         bold=bool(flags & _BOLD_FLAG),
         italic=bool(flags & _ITALIC_FLAG),
         opacity=alpha / 255.0,
-        char_bboxes=char_bboxes,
     )
 
 
@@ -260,19 +198,11 @@ def extract_text_elements(
             for span in line.get("spans", [])
         ]
         for line in block.get("lines", []):
-            runs: list[TextRun] = []
-            for span in line.get("spans", []):
-                char_bboxes = (
-                    _trace_char_bboxes(span, text_trace)
-                    if any(
-                        character in str(span.get("text", ""))
-                        for character in ARROW_CHARS
-                    )
-                    else None
-                )
-                run = _text_run(span, char_bboxes=char_bboxes)
-                if run is not None:
-                    runs.append(run)
+            runs = [
+                run
+                for span in line.get("spans", [])
+                if (run := _text_run(span)) is not None
+            ]
             runs = normalize_list_marker_spacing(runs)
             if not runs:
                 continue
