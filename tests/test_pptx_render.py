@@ -12,9 +12,11 @@ from pdftoppt.fallback import materialize_fallbacks
 from pdftoppt.model import (
     DocumentModel,
     ImageElement,
+    PageModel,
     Rect,
     ShapeElement,
     TableElement,
+    TextElement,
     TextLine,
     TextRun,
 )
@@ -28,6 +30,93 @@ from pdftoppt.table_ocr import recover_page_tables
 
 
 PDF_PATH = Path("第4章.pdf")
+
+
+def test_render_maps_pdf_cjk_font_to_microsoft_yahei(
+    tmp_path: Path,
+) -> None:
+    element = TextElement(
+        id="cjk-font",
+        bbox=Rect(20, 20, 280, 45),
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 280, 45),
+                runs=[
+                    TextRun(
+                        "语言最初命名为 Oak",
+                        bbox=Rect(20, 20, 280, 45),
+                        font_family="SIL-Hei-Med-Jian",
+                        font_size_pt=14,
+                    )
+                ],
+            )
+        ],
+    )
+    output = tmp_path / "cjk-font.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[element]),
+        output,
+    )
+
+    with ZipFile(output) as archive:
+        slide_xml = archive.read("ppt/slides/slide1.xml")
+        root = etree.fromstring(slide_xml)
+    namespace = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    fonts = root.xpath(
+        './/p:cNvPr[@name="cjk-font"]/../../p:txBody//a:*[self::a:latin or self::a:ea]',
+        namespaces=namespace,
+    )
+    assert [font.get("typeface") for font in fonts] == [
+        "Arial",
+        "Microsoft YaHei",
+    ]
+    assert b"SIL-Hei-Med-Jian" not in slide_xml
+
+
+def test_render_does_not_apply_cjk_mapping_to_code_font(
+    tmp_path: Path,
+) -> None:
+    element = TextElement(
+        id="code-font",
+        bbox=Rect(20, 20, 280, 45),
+        role="code",
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 280, 45),
+                runs=[
+                    TextRun(
+                        "public class Pet",
+                        bbox=Rect(20, 20, 280, 45),
+                        font_family="DejaVuSansMono",
+                        font_size_pt=14,
+                    )
+                ],
+            )
+        ],
+    )
+    output = tmp_path / "code-font.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[element]),
+        output,
+    )
+
+    with ZipFile(output) as archive:
+        root = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    namespace = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    fonts = root.xpath(
+        './/p:cNvPr[@name="code-font"]/../../p:txBody//a:*[self::a:latin or self::a:ea]',
+        namespaces=namespace,
+    )
+    assert [font.get("typeface") for font in fonts] == [
+        "Courier New",
+        "Courier New",
+    ]
 
 
 def test_render_page_40_creates_reopenable_pptx_with_editable_text(tmp_path: Path) -> None:

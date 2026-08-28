@@ -30,9 +30,28 @@ _FONT_FALLBACKS = {
     "DejaVuSansMono": "Courier New",
     "DejaVuSansMono-Bold": "Courier New",
     "STHeitiSC-Medium": "Microsoft YaHei",
+    "SIL-Hei-Med-Jian": "Microsoft YaHei",
 }
-def _font_family(font_family: str) -> str:
-    return _FONT_FALLBACKS.get(font_family, font_family)
+
+_CODE_FONT_FALLBACKS = {
+    key.casefold(): value
+    for key, value in _FONT_FALLBACKS.items()
+    if key.startswith("DejaVuSansMono")
+}
+
+
+def _font_family(font_family: str, *, include_cjk: bool = True) -> str:
+    name = font_family.strip()
+    if not include_cjk:
+        return _CODE_FONT_FALLBACKS.get(name.casefold(), name)
+    return next(
+        (
+            replacement
+            for source, replacement in _FONT_FALLBACKS.items()
+            if source.casefold() == name.casefold()
+        ),
+        name,
+    )
 
 
 def _is_title(element: TextElement) -> bool:
@@ -89,12 +108,26 @@ def _set_run_format(
     element_opacity: float,
     *,
     title: bool,
+    code: bool,
 ) -> None:
     fmt = portion.portion_format
-    if run.font_family:
-        font = slides.FontData(_font_family(run.font_family))
+    if code:
+        font_name = (
+            _font_family(run.font_family, include_cjk=False)
+            if run.font_family
+            else "Courier New"
+        )
+        font = slides.FontData(font_name)
         fmt.latin_font = font
         fmt.east_asian_font = font
+    else:
+        east_asian_name = (
+            _font_family(run.font_family)
+            if run.font_family
+            else "Microsoft YaHei"
+        )
+        fmt.latin_font = slides.FontData("Arial")
+        fmt.east_asian_font = slides.FontData(east_asian_name)
     if run.font_size_pt is not None:
         fmt.font_height = run.font_size_pt
     fmt.font_bold = title and run.bold
@@ -219,6 +252,7 @@ def _render_text_shape(
             run,
             element.opacity * element.text_opacity,
             title=_is_title(element),
+            code=element.role == "code",
         )
     return shape
 

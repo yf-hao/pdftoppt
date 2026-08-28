@@ -285,8 +285,12 @@ PPTX 的页面尺寸通常是演示文稿级别的全局属性。如果 PDF 页�
 - 优先保留 PDF 已提供的字体、颜色和字号。
 - 若 PDF 字体在目标环境不可用，渲染层使用显式字体回退；当前 POC 将
   `DejaVuSansMono` 回退到 `Courier New`，将 `STHeitiSC-Medium` 回退到
-  `Microsoft YaHei`，避免代码或中文文字静默落成衬线字体。
+  `Microsoft YaHei`，并将 `SIL-Hei-Med-Jian` 回退到 `Microsoft YaHei`，避免
+  中文文字静默落成衬线字体。
 - 同一代码行使用一个文本框，多个 span 使用多个 run。
+- 普通文字的 Latin 和东亚字体属性分开写入：Latin 使用 Arial，东亚字符使用
+  Microsoft YaHei；代码块使用等宽字体回退，不使用中文字体映射。中间模型保留
+  PDF 原始字体名，字体替换只发生在 PPTX 渲染阶段。
 - 不在第一阶段强制重新识别 Java 关键字、类型和数字。
 - 根据相邻位置、字体和行距合并普通段落。
 - 中间模型保留 PDF 提供的原始 `bold` 标记，但最终 PPT 仅对标题文字应用加粗；
