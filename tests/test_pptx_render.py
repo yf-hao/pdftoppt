@@ -126,6 +126,155 @@ def test_render_uses_arial_for_ordinary_latin_text_but_not_code(
     assert latin_font("code-text") == "Courier New"
 
 
+def test_render_multiline_text_as_one_bounded_text_box(tmp_path: Path) -> None:
+    element = TextElement(
+        id="multiline-text",
+        bbox=Rect(20, 20, 299, 62),
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 299, 36),
+                runs=[
+                    TextRun(
+                        "1991 年，Sun Microsystems",
+                        bbox=Rect(20, 20, 299, 36),
+                        font_size_pt=14,
+                    )
+                ],
+            ),
+            TextLine(
+                bbox=Rect(20, 38, 180, 54),
+                runs=[
+                    TextRun(
+                        "所在行的后续说明",
+                        bbox=Rect(20, 38, 180, 54),
+                        font_size_pt=14,
+                    )
+                ],
+            ),
+        ],
+    )
+    output = tmp_path / "multiline-text.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[element]),
+        output,
+    )
+
+    with slides.Presentation(str(output)) as presentation:
+        text_shapes = [
+            shape
+            for shape in presentation.slides[0].shapes
+            if getattr(shape, "text_frame", None) is not None
+            and shape.text_frame.text
+        ]
+        assert len(text_shapes) == 1
+        text = text_shapes[0].text_frame.text
+        assert "1991 年，Sun Microsystems" in text
+        assert "所在行的后续说明" in text
+        assert text_shapes[0].x + text_shapes[0].width <= 300.01
+
+
+def test_render_adjacent_text_blocks_merge_only_as_continuation(
+    tmp_path: Path,
+) -> None:
+    first = TextElement(
+        id="first-line",
+        bbox=Rect(20, 20, 280, 36),
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 280, 36),
+                runs=[
+                    TextRun(
+                        "1991 年，Sun Microsystems，",
+                        bbox=Rect(20, 20, 280, 36),
+                        font_size_pt=14,
+                    )
+                ],
+            )
+        ],
+    )
+    second = TextElement(
+        id="second-line",
+        bbox=Rect(20, 38, 180, 54),
+        lines=[
+            TextLine(
+                bbox=Rect(20, 38, 180, 54),
+                runs=[
+                    TextRun(
+                        "所在行的后续说明",
+                        bbox=Rect(20, 38, 180, 54),
+                        font_size_pt=14,
+                    )
+                ],
+            )
+        ],
+    )
+    output = tmp_path / "adjacent-text-blocks.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[first, second]),
+        output,
+    )
+
+    with slides.Presentation(str(output)) as presentation:
+        text_shapes = [
+            shape
+            for shape in presentation.slides[0].shapes
+            if getattr(shape, "text_frame", None) is not None
+            and shape.text_frame.text
+        ]
+        assert len(text_shapes) == 1
+        assert "1991 年，Sun Microsystems，" in text_shapes[0].text_frame.text
+        assert "所在行的后续说明" in text_shapes[0].text_frame.text
+
+
+def test_render_keeps_completed_parenthetical_line_separate(
+    tmp_path: Path,
+) -> None:
+    element = TextElement(
+        id="oak-text",
+        bbox=Rect(20, 20, 280, 62),
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 210, 36),
+                runs=[
+                    TextRun(
+                        "语言最初命名为 “Oak”（橡树）",
+                        bbox=Rect(20, 20, 210, 36),
+                        font_size_pt=14,
+                    )
+                ],
+            ),
+            TextLine(
+                bbox=Rect(20, 38, 280, 54),
+                runs=[
+                    TextRun(
+                        "后来才正式改名为 Java",
+                        bbox=Rect(20, 38, 280, 54),
+                        font_size_pt=14,
+                    )
+                ],
+            ),
+        ],
+    )
+    output = tmp_path / "oak-text.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[element]),
+        output,
+    )
+
+    with slides.Presentation(str(output)) as presentation:
+        text_shapes = [
+            shape
+            for shape in presentation.slides[0].shapes
+            if getattr(shape, "text_frame", None) is not None
+            and shape.text_frame.text
+        ]
+        assert len(text_shapes) == 2
+        assert any(
+            shape.text_frame.text == "语言最初命名为 “Oak”（橡树）"
+            for shape in text_shapes
+        )
+
+
 def test_render_directional_glyph_preserves_source_width(
     tmp_path: Path,
 ) -> None:

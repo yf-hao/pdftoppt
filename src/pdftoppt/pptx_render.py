@@ -22,6 +22,7 @@ from .model import (
     ShapeElement,
     TableElement,
     TextElement,
+    TextLine,
     TextRun,
 )
 from .ooxml import apply_round_rect_adjustments, apply_shape_alpha, set_slide_size
@@ -43,6 +44,12 @@ _FONT_FALLBACKS = {
     "STHeitiSC-Medium": "Microsoft YaHei",
 }
 _ORDINARY_LATIN_FONT = "Arial"
+_TEXT_BOX_PADDING_PT = 3.0
+_TEXT_BOX_SAFE_MARGIN_PT = 1.0
+_LIST_MARKERS = ("▪", "•", "◦", "●", "○")
+_CONTINUATION_PUNCTUATION = ("，", ",", "、", "：", ":")
+
+
 def _font_family(font_family: str) -> str:
     return _FONT_FALLBACKS.get(font_family, font_family)
 
@@ -476,17 +483,108 @@ def _line_segments(
     return result
 
 
+def _line_text(line: TextLine) -> str:
+    return "".join(run.text for run in line.runs)
+
+
+def _line_is_plain_text(line: TextLine) -> bool:
+    text = _line_text(line).strip()
+    return bool(text) and not any(
+        character in ARROW_CHARS for character in text
+    ) and not text.startswith(_LIST_MARKERS)
+
+
+def _line_style_profile(line: TextLine) -> tuple[float | None, tuple[str, ...]]:
+    sizes = [
+        run.font_size_pt
+        for run in line.runs
+        if run.font_size_pt is not None
+    ]
+    families = tuple(
+        sorted(
+            {
+                run.font_family
+                for run in line.runs
+                if run.font_family is not None
+            }
+        )
+    )
+    return (statistics.median(sizes) if sizes else None, families)
+
+
+def _line_pair_can_share_text_box(
+    previous: TextLine,
+    following: TextLine,
+) -> bool:
+    if not _line_is_plain_text(previous) or not _line_is_plain_text(following):
+        return False
+    previous_size, previous_families = _line_style_profile(previous)
+    following_size, following_families = _line_style_profile(following)
+    if previous_size is not None and following_size is not None:
+        if abs(previous_size - following_size) > max(
+            0.75,
+            max(previous_size, following_size) * 0.08,
+        ):
+            return False
+    if previous_families and following_families and not (
+        set(previous_families) & set(following_families)
+    ):
+        return False
+    previous_height = max(previous.bbox.height, 0.01)
+    following_height = max(following.bbox.height, 0.01)
+    x_tolerance = max(2.0, max(previous_height, following_height) * 0.35)
+    if abs(previous.bbox.x0 - following.bbox.x0) > x_tolerance:
+        return False
+    vertical_gap = following.bbox.y0 - previous.bbox.y1
+    height = max(previous_height, following_height)
+    if vertical_gap < -height * 0.25 or vertical_gap > max(6.0, height * 0.9):
+        return False
+    if _line_text(previous).rstrip().endswith(
+        ("。", "！", "？", "!", "?", "；", ";", "）", ")", "”", "’", '"', "'")
+    ):
+        return False
+    return True
+
+
+def _bounded_text_box(
+    line_layouts: list[tuple[TextLine, tuple[float, float, float, float, list[TextRun]]]],
+    *,
+    page_width: float,
+    page_height: float,
+) -> tuple[float, float, float, float, bool]:
+    x = min(layout[1][0] for layout in line_layouts)
+    y = min(layout[1][1] for layout in line_layouts)
+    source_right = max(layout[1][0] + layout[1][2] for layout in line_layouts)
+    source_bottom = max(layout[1][1] + layout[1][3] for layout in line_layouts)
+    requested_right = source_right + _TEXT_BOX_PADDING_PT
+    requested_bottom = source_bottom
+    x = min(max(0.0, x), max(0.0, page_width - 0.01))
+    y = min(max(0.0, y), max(0.0, page_height - 0.01))
+    maximum_right = max(x + 0.01, page_width - _TEXT_BOX_SAFE_MARGIN_PT)
+    maximum_bottom = max(y + 0.01, page_height)
+    right = min(requested_right, maximum_right)
+    bottom = min(requested_bottom, maximum_bottom)
+    width = max(0.01, right - x)
+    height = max(0.01, bottom - y)
+    return x, y, width, height, requested_right > maximum_right
+
+
 def _render_text_shape(
     slide: Any,
     element: TextElement,
     *,
     name: str,
-    x: float,
-    y: float,
-    width: float,
-    height: float,
-    runs: list[TextRun],
+    line_layouts: list[
+        tuple[TextLine, tuple[float, float, float, float, list[TextRun]]]
+    ],
+    page_width: float,
+    page_height: float,
 ) -> Any:
+    x, y, width, height, is_bounded = _bounded_text_box(
+        line_layouts,
+        page_width=page_width,
+        page_height=page_height,
+    )
     shape = slide.shapes.add_auto_shape(
         slides.ShapeType.RECTANGLE,
         x,
@@ -504,25 +602,36 @@ def _render_text_shape(
     text_format.margin_right = 0
     text_format.margin_top = 0
     text_format.margin_bottom = 0
-    text_format.wrap_text = False
+    text_format.wrap_text = is_bounded
     text_format.autofit_type = slides.TextAutofitType.NONE
-    paragraph = text_frame.paragraphs[0]
-    if element.alignment:
-        paragraph.paragraph_format.alignment = getattr(
-            slides.TextAlignment,
-            element.alignment.upper(),
-            slides.TextAlignment.LEFT,
+    for line_index, (line, (_, _, _, _, runs)) in enumerate(line_layouts):
+        if line_index == 0:
+            paragraph = text_frame.paragraphs[0]
+        else:
+            text_frame.paragraphs.add(slides.Paragraph())
+            paragraph = text_frame.paragraphs[line_index]
+        paragraph.paragraph_format.space_before = 0
+        paragraph.paragraph_format.space_after = (
+            max(0.0, line_layouts[line_index + 1][0].bbox.y0 - line.bbox.y1)
+            if line_index + 1 < len(line_layouts)
+            else 0
         )
-    for run in runs:
-        portion = slides.Portion(run.text)
-        paragraph.portions.add(portion)
-        _set_run_format(
-            portion,
-            run,
-            element.opacity * element.text_opacity,
-            title=_is_title(element),
-            code=element.role == "code",
-        )
+        if element.alignment:
+            paragraph.paragraph_format.alignment = getattr(
+                slides.TextAlignment,
+                element.alignment.upper(),
+                slides.TextAlignment.LEFT,
+            )
+        for run in runs:
+            portion = slides.Portion(run.text)
+            paragraph.portions.add(portion)
+            _set_run_format(
+                portion,
+                run,
+                element.opacity * element.text_opacity,
+                title=_is_title(element),
+                code=element.role == "code",
+            )
     return shape
 
 
@@ -530,9 +639,38 @@ def _render_text(
     slide: Any,
     element: TextElement,
     text_context: list[Element] | None = None,
+    *,
+    page_width: float,
+    page_height: float,
 ) -> list[Any]:
     shapes: list[Any] = []
     segment_index = 0
+    grouped_lines: list[
+        tuple[TextLine, tuple[float, float, float, float, list[TextRun]]]
+    ] = []
+
+    def render_group() -> None:
+        nonlocal segment_index
+        if not grouped_lines:
+            return
+        name = (
+            element.id
+            if segment_index == 0
+            else f"{element.id}-segment-{segment_index}"
+        )
+        shapes.append(
+            _render_text_shape(
+                slide,
+                element,
+                name=name,
+                line_layouts=list(grouped_lines),
+                page_width=page_width,
+                page_height=page_height,
+            )
+        )
+        segment_index += 1
+        grouped_lines.clear()
+
     for line in element.lines:
         prepared_line = replace(
             line,
@@ -542,7 +680,26 @@ def _render_text(
                 for part in _split_arrow_runs(run)
             ],
         )
-        for x, y, width, height, runs in _line_segments(prepared_line):
+        segments = _line_segments(prepared_line)
+        if element.role == "text" and len(segments) == 1:
+            x, y, width, height, runs = segments[0]
+            arrow_runs = [
+                run
+                for run in runs
+                if _is_arrow_run(run)
+                and (run.bbox is not None or len(runs) == 1)
+            ]
+            text_runs = [run for run in runs if run not in arrow_runs]
+            if not arrow_runs and text_runs and (
+                not grouped_lines
+                or _line_pair_can_share_text_box(grouped_lines[-1][0], prepared_line)
+            ):
+                grouped_lines.append(
+                    (prepared_line, (x, y, width, height, text_runs))
+                )
+                continue
+        render_group()
+        for x, y, width, height, runs in segments:
             arrow_runs = [
                 run
                 for run in runs
@@ -551,14 +708,7 @@ def _render_text(
             ]
             text_runs = [run for run in runs if run not in arrow_runs]
             if text_runs:
-                text_boxes = [run.bbox for run in text_runs if run.bbox is not None]
-                if text_boxes and len(text_boxes) == len(text_runs):
-                    text_x = min(box.x0 for box in text_boxes)
-                    text_y = min(box.y0 for box in text_boxes)
-                    text_width = max(box.x1 for box in text_boxes) - text_x
-                    text_height = max(box.y1 for box in text_boxes) - text_y
-                else:
-                    text_x, text_y, text_width, text_height = x, y, width, height
+                text_line = replace(prepared_line, runs=text_runs)
                 name = (
                     element.id
                     if segment_index == 0
@@ -569,11 +719,9 @@ def _render_text(
                         slide,
                         element,
                         name=name,
-                        x=text_x,
-                        y=text_y,
-                        width=text_width * 1.25,
-                        height=text_height,
-                        runs=text_runs,
+                        line_layouts=[(text_line, (x, y, width, height, text_runs))],
+                        page_width=page_width,
+                        page_height=page_height,
                     )
                 )
                 segment_index += 1
@@ -598,6 +746,7 @@ def _render_text(
                     )
                 )
                 segment_index += 1
+    render_group()
     return shapes
 
 
@@ -879,9 +1028,18 @@ def _render_element(
     slide: Any,
     element: Element,
     text_context: list[Element] | None = None,
+    *,
+    page_width: float,
+    page_height: float,
 ) -> dict[str, dict[str, float]] | None:
     if isinstance(element, TextElement):
-        shapes = _render_text(slide, element, text_context)
+        shapes = _render_text(
+            slide,
+            element,
+            text_context,
+            page_width=page_width,
+            page_height=page_height,
+        )
         alpha = _text_alpha(element)
         if alpha is None:
             return None
@@ -918,6 +1076,131 @@ def _render_items(element: Element) -> list[Element]:
     ]
 
 
+def _rects_intersect(left: Rect, right: Rect) -> bool:
+    return not (
+        left.x1 <= right.x0
+        or right.x1 <= left.x0
+        or left.y1 <= right.y0
+        or right.y1 <= left.y0
+    )
+
+
+def _merge_text_pair(
+    previous: TextElement,
+    following: TextElement,
+    *,
+    peer_right: float,
+    items: list[Element],
+) -> TextElement | None:
+    if (
+        previous.role != "text"
+        or following.role != "text"
+        or previous.z_order != following.z_order
+        or len(following.lines) != 1
+    ):
+        return None
+    previous_line = previous.lines[-1]
+    following_line = following.lines[0]
+    if not _line_pair_can_share_text_box(previous_line, following_line):
+        return None
+    previous_height = max(previous_line.bbox.height, 0.01)
+    if (
+        peer_right - previous_line.bbox.x1 > max(18.0, previous_height * 2.0)
+        and not _line_text(previous_line).rstrip().endswith(
+            _CONTINUATION_PUNCTUATION
+        )
+    ):
+        return None
+    merged_bbox = Rect(
+        x0=min(previous.bbox.x0, following.bbox.x0),
+        y0=min(previous.bbox.y0, following.bbox.y0),
+        x1=max(previous.bbox.x1, following.bbox.x1),
+        y1=max(previous.bbox.y1, following.bbox.y1),
+    )
+    for item in items:
+        if (
+            item.id in (previous.id, following.id)
+            or isinstance(item, TextElement)
+            or item.z_order < previous.z_order
+            or not _rects_intersect(item.bbox, merged_bbox)
+        ):
+            continue
+        return None
+    return replace(
+        previous,
+        bbox=merged_bbox,
+        lines=[previous_line, following_line],
+    )
+
+
+def _merge_compatible_text_elements(
+    items: list[Element],
+) -> list[Element]:
+    candidates = [
+        element
+        for element in items
+        if isinstance(element, TextElement)
+        and element.role == "text"
+        and len(element.lines) == 1
+        and _line_is_plain_text(element.lines[0])
+    ]
+    peer_right_by_z_order: dict[int, float] = {}
+    for element in candidates:
+        peer_right_by_z_order[element.z_order] = max(
+            peer_right_by_z_order.get(element.z_order, 0.0),
+            element.bbox.x1,
+        )
+    ordered = sorted(
+        candidates,
+        key=lambda element: (
+            element.z_order,
+            element.bbox.y0,
+            element.bbox.x0,
+            element.id,
+        ),
+    )
+    replacements: dict[str, TextElement] = {}
+    consumed: set[str] = set()
+    for index, previous in enumerate(ordered):
+        if previous.id in consumed:
+            continue
+        current = previous
+        group = [previous]
+        for following in ordered[index + 1 :]:
+            if following.id in consumed or following.id == current.id:
+                continue
+            merged = _merge_text_pair(
+                current,
+                following,
+                peer_right=peer_right_by_z_order[current.z_order],
+                items=items,
+            )
+            if merged is None:
+                if following.bbox.y0 >= current.bbox.y1:
+                    break
+                continue
+            group.append(following)
+            current = merged
+            consumed.add(following.id)
+        if len(group) > 1:
+            replacements[previous.id] = current
+            consumed.add(previous.id)
+    return [
+        replacements.get(element.id, element)
+        for element in items
+        if element.id not in consumed or element.id in replacements
+    ]
+
+
+def _page_render_items(page: PageModel) -> list[Element]:
+    items = [
+        item
+        for element in page.elements
+        for item in _render_items(element)
+    ]
+    return _merge_compatible_text_elements(items)
+
+
 def render_page(
     page: PageModel,
     output: Path,
@@ -929,13 +1212,16 @@ def render_page(
         slide = presentation.slides[0]
         alpha_specs: dict[str, dict[str, float]] = {}
         rounded_adjustments: dict[str, int] = {}
-        items = [
-            item
-            for element in page.elements
-            for item in _render_items(element)
-        ]
+        items = _page_render_items(page)
         for element in sorted(items, key=lambda item: (item.z_order, item.id)):
-            spec = _render_element(presentation, slide, element, items)
+            spec = _render_element(
+                presentation,
+                slide,
+                element,
+                items,
+                page_width=page.width_pt,
+                page_height=page.height_pt,
+            )
             if spec:
                 alpha_specs.update(spec)
             if (
@@ -972,13 +1258,16 @@ def render_document(document: DocumentModel, output: Path) -> Path:
                 if page_index == 0
                 else presentation.slides.add_empty_slide(presentation.layout_slides[0])
             )
-            items = [
-                item
-                for element in page.elements
-                for item in _render_items(element)
-            ]
+            items = _page_render_items(page)
             for element in sorted(items, key=lambda item: (item.z_order, item.id)):
-                spec = _render_element(presentation, slide, element, items)
+                spec = _render_element(
+                    presentation,
+                    slide,
+                    element,
+                    items,
+                    page_width=page.width_pt,
+                    page_height=page.height_pt,
+                )
                 if spec:
                     alpha_specs.update(spec)
                 if (
