@@ -23,6 +23,7 @@ from pdftoppt.model import (
 from pdftoppt.pptx_render import (
     _line_segments,
     _rounded_rect_adjustment,
+    _split_arrow_runs,
     render_document,
     render_page,
 )
@@ -193,6 +194,185 @@ def test_line_segments_keep_list_marker_spacing(
     segments = _line_segments(line)
 
     assert [run.text for run in segments[0][4]] == expected
+
+
+def test_render_long_arrow_as_editable_connector(tmp_path: Path) -> None:
+    element = TextElement(
+        id="long-arrow",
+        bbox=Rect(20, 20, 220, 50),
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 220, 50),
+                runs=[
+                    TextRun("起点", bbox=Rect(20, 20, 50, 50), font_size_pt=20),
+                    TextRun("→", bbox=Rect(50, 20, 60, 50), font_size_pt=20),
+                    TextRun("终点", bbox=Rect(190, 20, 220, 50), font_size_pt=20),
+                ],
+            )
+        ],
+    )
+    output = tmp_path / "long-arrow.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[element]),
+        output,
+    )
+
+    namespace = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    with ZipFile(output) as archive:
+        root = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    connectors = root.xpath(".//p:cxnSp", namespaces=namespace)
+    assert len(connectors) == 1
+    assert connectors[0].xpath(".//a:tailEnd/@type", namespaces=namespace) == [
+        "triangle"
+    ]
+    assert not root.xpath('.//a:t[text()="→"]', namespaces=namespace)
+
+
+def test_render_short_arrow_keeps_original_text_glyph(tmp_path: Path) -> None:
+    element = TextElement(
+        id="short-arrow",
+        bbox=Rect(20, 20, 100, 50),
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 100, 50),
+                runs=[
+                    TextRun("起点", bbox=Rect(20, 20, 50, 50), font_size_pt=20),
+                    TextRun("→", bbox=Rect(50, 20, 60, 50), font_size_pt=20),
+                    TextRun("终点", bbox=Rect(80, 20, 100, 50), font_size_pt=20),
+                ],
+            )
+        ],
+    )
+    output = tmp_path / "short-arrow.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[element]),
+        output,
+    )
+
+    namespace = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    with ZipFile(output) as archive:
+        root = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    assert not root.xpath(".//p:cxnSp", namespaces=namespace)
+    assert root.xpath('.//a:t[text()="→"]', namespaces=namespace)
+
+
+def test_render_inline_arrows_as_text(tmp_path: Path) -> None:
+    element = TextElement(
+        id="inline-arrows",
+        bbox=Rect(20, 20, 220, 100),
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 220, 50),
+                runs=[
+                    TextRun(
+                        "javac Test.java → ",
+                        bbox=Rect(20, 20, 170, 50),
+                        font_size_pt=20,
+                    ),
+                    TextRun("需要 JDK", bbox=Rect(170, 20, 220, 50), font_size_pt=20),
+                ],
+            ),
+            TextLine(
+                bbox=Rect(20, 60, 180, 90),
+                runs=[
+                    TextRun(
+                        "java Test → JRE",
+                        bbox=Rect(20, 60, 180, 90),
+                        font_size_pt=20,
+                    )
+                ],
+            ),
+        ],
+    )
+    output = tmp_path / "inline-arrows.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[element]),
+        output,
+    )
+
+    namespace = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    with ZipFile(output) as archive:
+        root = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    assert not root.xpath(".//p:cxnSp", namespaces=namespace)
+    assert len(
+        root.xpath(
+            './/a:t[text()="→"] | .//a:t[contains(text(), "→")]',
+            namespaces=namespace,
+        )
+    ) >= 2
+
+
+def test_mixed_span_arrow_uses_complete_prefix_as_endpoint(tmp_path: Path) -> None:
+    source = TextElement(
+        id="source",
+        bbox=Rect(100, 20, 243, 50),
+        lines=[
+            TextLine(
+                bbox=Rect(100, 20, 243, 50),
+                runs=[
+                    TextRun("字节码", bbox=Rect(100, 20, 160, 50), font_size_pt=20),
+                    TextRun("(.class) →", bbox=Rect(166, 20, 243, 50), font_size_pt=20),
+                ],
+            )
+        ],
+    )
+    target = TextElement(
+        id="target",
+        bbox=Rect(320, 20, 440, 50),
+        lines=[
+            TextLine(
+                bbox=Rect(320, 20, 440, 50),
+                runs=[TextRun("不同平台运行", bbox=Rect(320, 20, 440, 50), font_size_pt=20)],
+            )
+        ],
+    )
+    output = tmp_path / "mixed-span-arrow.pptx"
+    render_page(
+        PageModel(index=1, width_pt=500, height_pt=200, elements=[source, target]),
+        output,
+    )
+
+    namespace = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    with ZipFile(output) as archive:
+        root = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    connectors = root.xpath(".//p:cxnSp", namespaces=namespace)
+    assert len(connectors) == 1
+    off = connectors[0].find("./p:spPr/a:xfrm/a:off", namespace)
+    assert off is not None
+    assert int(off.get("x", "0")) / 12_700 > 235
+    assert not root.xpath('.//a:t[text()="→"]', namespaces=namespace)
+
+
+def test_split_directional_glyph_uses_character_bboxes() -> None:
+    char_boxes = tuple(
+        Rect(start, 20, start + 10, 40)
+        for start in (20, 30, 40, 50)
+    )
+    parts = _split_arrow_runs(
+        TextRun(
+            "跨平台→",
+            bbox=Rect(20, 20, 70, 40),
+            char_bboxes=char_boxes,
+            font_size_pt=20,
+        )
+    )
+
+    assert [part.text for part in parts] == ["跨平台", "→"]
+    assert parts[0].bbox == Rect(20, 20, 50, 40)
+    assert parts[1].bbox == Rect(50, 20, 60, 40)
+    assert parts[1].char_bboxes == (char_boxes[-1],)
 
 
 def test_render_page_7_writes_shape_alpha_and_keeps_fallbacks(tmp_path: Path) -> None:

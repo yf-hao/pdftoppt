@@ -37,6 +37,10 @@ def test_document_round_trip_preserves_elements_and_opacity() -> None:
                 font_size_pt=12,
                 color=Color(30, 100, 220),
                 opacity=0.8,
+                char_bboxes=tuple(
+                    Rect(10 + index * 10, 20, 20 + index * 10, 35)
+                    for index in range(9)
+                ),
             )
         ],
     )
