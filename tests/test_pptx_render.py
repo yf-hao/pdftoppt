@@ -290,6 +290,72 @@ def test_render_preserves_leading_spaces_in_text_runs(
     assert int(offset.get("x")) / 12_700 == 20
 
 
+def test_render_preserves_title_geometric_gap_without_inserting_space(
+    tmp_path: Path,
+) -> None:
+    element = TextElement(
+        id="title-gap",
+        bbox=Rect(40, 20, 300, 50),
+        role="title",
+        lines=[
+            TextLine(
+                bbox=Rect(40, 20, 300, 50),
+                runs=[
+                    TextRun(
+                        "第",
+                        bbox=Rect(40, 20, 66, 50),
+                        font_family="STHeitiSC-Medium",
+                        font_size_pt=26,
+                        bold=True,
+                    ),
+                    TextRun(
+                        "2",
+                        bbox=Rect(72.5, 20, 86.358, 50),
+                        font_family="InriaSerif-Bold",
+                        font_size_pt=26,
+                        bold=True,
+                    ),
+                    TextRun(
+                        " 章",
+                        bbox=Rect(86.358, 20, 118.858, 50),
+                        font_family="STHeitiSC-Medium",
+                        font_size_pt=26,
+                        bold=True,
+                    ),
+                ],
+            )
+        ],
+    )
+    output = tmp_path / "title-gap.pptx"
+    render_page(
+        PageModel(index=1, width_pt=400, height_pt=200, elements=[element]),
+        output,
+    )
+
+    with ZipFile(output) as archive:
+        root = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    namespace = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    shapes = root.xpath(
+        './/p:cNvPr[starts-with(@name, "title-gap")]/../..',
+        namespaces=namespace,
+    )
+    texts = [
+        "".join(shape.xpath(".//a:t/text()", namespaces=namespace))
+        for shape in shapes
+    ]
+    assert texts == ["第", "2 章"]
+    assert "".join(texts) == "第2 章"
+    offsets = [
+        float(shape.xpath("./p:spPr/a:xfrm/a:off/@x", namespaces=namespace)[0])
+        / 12_700
+        for shape in shapes
+    ]
+    assert offsets == [40, 72.5]
+
+
 def test_render_page_40_creates_reopenable_pptx_with_editable_text(tmp_path: Path) -> None:
     output = tmp_path / "page-40.pptx"
     with fitz.open(PDF_PATH) as document:
@@ -756,4 +822,8 @@ def test_render_cover_only_keeps_cover_titles_bold(tmp_path: Path) -> None:
                 for portion in paragraph.portions
             )
         }
-    assert bold_shapes == {"page-1-text-2", "page-1-text-3"}
+    assert bold_shapes == {
+        "page-1-text-2",
+        "page-1-text-3",
+        "page-1-text-3-segment-1",
+    }

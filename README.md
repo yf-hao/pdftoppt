@@ -153,6 +153,8 @@ pdftoppt-gui
   等宽字体，不参与中文字体映射。
 - 文本 run 的前导和尾随空格保持原样，文本框位置继续使用 PDF 几何边界；项目符号间距
   仅由项目符号专用规范化逻辑补齐，避免破坏代码缩进和流程文本布局。
+- 标题中没有真实空格但由 PDF 字符坐标表达的明显字间距，会通过局部独立的可编辑文本框
+  保留视觉间隔；不会向原始文本内容中插入额外空格。
 - 为避免 Windows/macOS 上的字体替换提示，主题字体 `Aptos Display` 和 `Aptos` 映射为
   Arial，代码字体 `DejaVuSansMono-Oblique` 映射为 Courier New 并保留斜体，数学字体
   `NewCMMath-Book` 映射为 Cambria Math。PPTX 保存后会再次扫描主题、母版、布局和页面

@@ -591,6 +591,8 @@ def _normalize_list_marker_spacing(runs: list[TextRun]) -> list[TextRun]:
 
 def _line_segments(
     line: Any,
+    *,
+    preserve_geometric_gaps: bool = False,
 ) -> list[tuple[float, float, float, float, list[TextRun]]]:
     runs = _normalize_list_marker_spacing(line.runs)
     if any(run.bbox is None for run in line.runs):
@@ -610,11 +612,26 @@ def _line_segments(
         assert run.bbox is not None
         x_gap = run.bbox.x0 - previous.bbox.x1
         y_gap = abs(run.bbox.y0 - previous.bbox.y0)
+        has_geometric_gap = (
+            preserve_geometric_gaps
+            and not previous.text[-1].isspace()
+            and not run.text[0].isspace()
+            and x_gap
+            > max(
+                3.0,
+                min(
+                    previous.font_size_pt or previous.bbox.height,
+                    run.font_size_pt or run.bbox.height,
+                )
+                * 0.2,
+            )
+        )
         separate = (
             x_gap > gap_threshold
             or y_gap > typical_height * 1.5
             or previous.bbox.height > outlier_height
             or run.bbox.height > outlier_height
+            or has_geometric_gap
         )
         if separate:
             segments.append([run])
@@ -719,7 +736,10 @@ def _render_text(
             else:
                 prepared_runs.append(original_run)
         prepared_line = replace(line, runs=prepared_runs)
-        for x, y, width, height, runs in _line_segments(prepared_line):
+        for x, y, width, height, runs in _line_segments(
+            prepared_line,
+            preserve_geometric_gaps=_is_title(element),
+        ):
             arrow_runs: list[tuple[TextRun, Rect]] = []
             text_runs: list[TextRun] = []
             for run in runs:
