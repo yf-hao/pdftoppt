@@ -151,6 +151,8 @@ pdftoppt-gui
 - PDF 内部字体名 `SIL-Hei-Med-Jian` 在输出时映射为 `Microsoft YaHei`（微软雅黑）。
   普通文字的 Latin 字符使用 Arial，东亚字符使用 Microsoft YaHei；代码继续使用
   等宽字体，不参与中文字体映射。
+- 文本 run 的前导和尾随空格保持原样，文本框位置继续使用 PDF 几何边界；项目符号间距
+  仅由项目符号专用规范化逻辑补齐，避免破坏代码缩进和流程文本布局。
 - 为避免 Windows/macOS 上的字体替换提示，主题字体 `Aptos Display` 和 `Aptos` 映射为
   Arial，代码字体 `DejaVuSansMono-Oblique` 映射为 Courier New 并保留斜体，数学字体
   `NewCMMath-Book` 映射为 Cambria Math。PPTX 保存后会再次扫描主题、母版、布局和页面

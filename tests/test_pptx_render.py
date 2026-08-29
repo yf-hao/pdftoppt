@@ -238,6 +238,58 @@ def test_render_replaces_default_theme_fonts(tmp_path: Path) -> None:
     ) == ["Arial"]
 
 
+def test_render_preserves_leading_spaces_in_text_runs(
+    tmp_path: Path,
+) -> None:
+    element = TextElement(
+        id="indented-arrow",
+        bbox=Rect(20, 20, 280, 45),
+        role="code",
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 280, 45),
+                runs=[
+                    TextRun(
+                        "        ↓",
+                        bbox=Rect(20, 20, 110, 45),
+                        font_family="DejaVuSansMono",
+                        font_size_pt=14,
+                    )
+                ],
+            )
+        ],
+    )
+    output = tmp_path / "indented-arrow.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[element]),
+        output,
+    )
+
+    with ZipFile(output) as archive:
+        slide_xml = archive.read("ppt/slides/slide1.xml")
+        root = etree.fromstring(slide_xml)
+    namespace = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+        "xml": "http://www.w3.org/XML/1998/namespace",
+    }
+    text = root.xpath(
+        './/p:cNvPr[@name="indented-arrow"]/../../p:txBody//a:t/text()',
+        namespaces=namespace,
+    )
+    assert text == ["        ↓"]
+    text_node = root.xpath(
+        './/p:cNvPr[@name="indented-arrow"]/../../p:txBody//a:t[string()]',
+        namespaces=namespace,
+    )[0]
+    assert text_node.get("{http://www.w3.org/XML/1998/namespace}space") == "preserve"
+    offset = root.xpath(
+        './/p:cNvPr[@name="indented-arrow"]/../../p:spPr/a:xfrm/a:off',
+        namespaces=namespace,
+    )[0]
+    assert int(offset.get("x")) / 12_700 == 20
+
+
 def test_render_page_40_creates_reopenable_pptx_with_editable_text(tmp_path: Path) -> None:
     output = tmp_path / "page-40.pptx"
     with fitz.open(PDF_PATH) as document:

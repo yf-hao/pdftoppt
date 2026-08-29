@@ -27,6 +27,8 @@ _XFRM_TAG = f"{{{_DRAWING_NS}}}xfrm"
 _PRST_GEOM_TAG = f"{{{_DRAWING_NS}}}prstGeom"
 _AV_LST_TAG = f"{{{_DRAWING_NS}}}avLst"
 _GD_TAG = f"{{{_DRAWING_NS}}}gd"
+_TEXT_TAG = f"{{{_DRAWING_NS}}}t"
+_XML_SPACE_ATTR = "{http://www.w3.org/XML/1998/namespace}space"
 _FONT_TYPEFACE_REPLACEMENTS = {
     "Aptos Display": "Arial",
     "Aptos": "Arial",
@@ -104,6 +106,32 @@ def normalize_font_typefaces(path: Path) -> None:
                 continue
             node.set("typeface", replacement)
             changed = True
+        if not changed:
+            return data
+        return etree.tostring(
+            root,
+            xml_declaration=True,
+            encoding="UTF-8",
+            standalone=True,
+        )
+
+    _rewrite_package(path, transform)
+
+
+def preserve_text_whitespace(path: Path) -> None:
+    """Mark leading or trailing whitespace in DrawingML text as significant."""
+
+    def transform(filename: str, data: bytes) -> bytes:
+        if not filename.startswith("ppt/") or not filename.endswith(".xml"):
+            return data
+        root = etree.fromstring(data)
+        changed = False
+        for node in root.iter(_TEXT_TAG):
+            text = node.text or ""
+            if text and (text[0].isspace() or text[-1].isspace()):
+                if node.get(_XML_SPACE_ATTR) != "preserve":
+                    node.set(_XML_SPACE_ATTR, "preserve")
+                    changed = True
         if not changed:
             return data
         return etree.tostring(

@@ -27,6 +27,7 @@ from .ooxml import (
     apply_round_rect_adjustments,
     apply_shape_alpha,
     normalize_font_typefaces,
+    preserve_text_whitespace,
     set_slide_size,
 )
 from .text_normalize import normalize_list_marker_spacing
@@ -623,29 +624,6 @@ def _line_segments(
     for segment in segments:
         visible_runs = segment
         x0 = min(run.bbox.x0 for run in segment if run.bbox is not None)
-        for index, run in enumerate(segment):
-            if run.bbox is None:
-                continue
-            stripped = run.text.lstrip(" ")
-            if not stripped:
-                continue
-            if index == 0:
-                leading = len(run.text) - len(stripped)
-                char_width = (run.font_size_pt or line.bbox.height) * 0.6
-                x0 = run.bbox.x0 + leading * char_width
-                visible_runs = [
-                    replace(run, text=stripped),
-                    *segment[index + 1 :],
-                ]
-            elif all(not item.text.strip(" ") for item in segment[:index]):
-                leading = len(run.text) - len(stripped)
-                char_width = (run.font_size_pt or line.bbox.height) * 0.6
-                x0 = run.bbox.x0 + leading * char_width
-                visible_runs = [
-                    replace(run, text=stripped),
-                    *segment[index + 1 :],
-                ]
-            break
         x1 = max(run.bbox.x1 for run in segment if run.bbox is not None)
         y0 = min(run.bbox.y0 for run in segment if run.bbox is not None)
         y1 = max(run.bbox.y1 for run in segment if run.bbox is not None)
@@ -1086,6 +1064,7 @@ def render_page(
     apply_round_rect_adjustments(output, rounded_adjustments)
     set_slide_size(output, page.width_pt, page.height_pt)
     normalize_font_typefaces(output)
+    preserve_text_whitespace(output)
     return output
 
 
@@ -1131,4 +1110,5 @@ def render_document(document: DocumentModel, output: Path) -> Path:
     width_pt, height_pt = next(iter(dimensions))
     set_slide_size(output, width_pt, height_pt)
     normalize_font_typefaces(output)
+    preserve_text_whitespace(output)
     return output
