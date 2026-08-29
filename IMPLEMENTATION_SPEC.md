@@ -288,6 +288,10 @@ PPTX 的页面尺寸通常是演示文稿级别的全局属性。如果 PDF 页�
   `DejaVuSansMono` 回退到 `Courier New`，将 `STHeitiSC-Medium` 回退到
   `Microsoft YaHei`，并将 `SIL-Hei-Med-Jian` 回退到 `Microsoft YaHei`，避免
   中文文字静默落成衬线字体。
+- 代码字体 `DejaVuSansMono-Oblique` 回退到 `Courier New`，保留独立的斜体属性；
+  数学字体 `NewCMMath-Book` 回退到 `Cambria Math`。Aspose 生成的主题主/辅字体
+  `Aptos Display`/`Aptos` 在 PPTX 保存后统一回退到 Arial，并对全部 PPTX XML
+  做最终字体名清理。
 - 同一代码行使用一个文本框，多个 span 使用多个 run。
 - 普通文字的 Latin 和东亚字体属性分开写入：Latin 使用 Arial，东亚字符使用
   Microsoft YaHei；代码块使用等宽字体回退，不使用中文字体映射。中间模型保留

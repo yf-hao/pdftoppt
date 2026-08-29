@@ -120,6 +120,124 @@ def test_render_does_not_apply_cjk_mapping_to_code_font(
     ]
 
 
+def test_render_maps_oblique_code_font_to_courier_new(
+    tmp_path: Path,
+) -> None:
+    element = TextElement(
+        id="oblique-code-font",
+        bbox=Rect(20, 20, 280, 45),
+        role="code",
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 280, 45),
+                runs=[
+                    TextRun(
+                        "// comment",
+                        bbox=Rect(20, 20, 280, 45),
+                        font_family="DejaVuSansMono-Oblique",
+                        font_size_pt=14,
+                        italic=True,
+                    )
+                ],
+            )
+        ],
+    )
+    output = tmp_path / "oblique-code-font.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[element]),
+        output,
+    )
+
+    with ZipFile(output) as archive:
+        slide_xml = archive.read("ppt/slides/slide1.xml")
+        root = etree.fromstring(slide_xml)
+    namespace = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    fonts = root.xpath(
+        './/p:cNvPr[@name="oblique-code-font"]/../../p:txBody//a:*'
+        '[self::a:latin or self::a:ea]',
+        namespaces=namespace,
+    )
+    assert [font.get("typeface") for font in fonts] == [
+        "Courier New",
+        "Courier New",
+    ]
+    assert b"DejaVuSansMono-Oblique" not in slide_xml
+    assert root.xpath(
+        './/p:cNvPr[@name="oblique-code-font"]/../../p:txBody//a:rPr/@i',
+        namespaces=namespace,
+    ) == ["1"]
+
+
+def test_render_maps_math_font_to_cambria_math(
+    tmp_path: Path,
+) -> None:
+    element = TextElement(
+        id="math-font",
+        bbox=Rect(20, 20, 280, 45),
+        lines=[
+            TextLine(
+                bbox=Rect(20, 20, 280, 45),
+                runs=[
+                    TextRun(
+                        "𝚓𝚊𝚟𝚊𝚌",
+                        bbox=Rect(20, 20, 280, 45),
+                        font_family="NewCMMath-Book",
+                        font_size_pt=14,
+                    )
+                ],
+            )
+        ],
+    )
+    output = tmp_path / "math-font.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[element]),
+        output,
+    )
+
+    with ZipFile(output) as archive:
+        slide_xml = archive.read("ppt/slides/slide1.xml")
+        root = etree.fromstring(slide_xml)
+    namespace = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    fonts = root.xpath(
+        './/p:cNvPr[@name="math-font"]/../../p:txBody//a:*'
+        '[self::a:latin or self::a:ea]',
+        namespaces=namespace,
+    )
+    assert [font.get("typeface") for font in fonts] == [
+        "Arial",
+        "Cambria Math",
+    ]
+    assert b"NewCMMath-Book" not in slide_xml
+
+
+def test_render_replaces_default_theme_fonts(tmp_path: Path) -> None:
+    output = tmp_path / "theme-fonts.pptx"
+    render_page(
+        PageModel(index=1, width_pt=300, height_pt=200, elements=[]),
+        output,
+    )
+
+    with ZipFile(output) as archive:
+        theme_xml = archive.read("ppt/theme/theme1.xml")
+        root = etree.fromstring(theme_xml)
+    namespace = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+    assert b"Aptos" not in theme_xml
+    assert root.xpath(
+        "./a:themeElements/a:fontScheme/a:majorFont/a:latin/@typeface",
+        namespaces=namespace,
+    ) == ["Arial"]
+    assert root.xpath(
+        "./a:themeElements/a:fontScheme/a:minorFont/a:latin/@typeface",
+        namespaces=namespace,
+    ) == ["Arial"]
+
+
 def test_render_page_40_creates_reopenable_pptx_with_editable_text(tmp_path: Path) -> None:
     output = tmp_path / "page-40.pptx"
     with fitz.open(PDF_PATH) as document:

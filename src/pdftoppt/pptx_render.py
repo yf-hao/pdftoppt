@@ -23,7 +23,12 @@ from .model import (
     TextElement,
     TextRun,
 )
-from .ooxml import apply_round_rect_adjustments, apply_shape_alpha, set_slide_size
+from .ooxml import (
+    apply_round_rect_adjustments,
+    apply_shape_alpha,
+    normalize_font_typefaces,
+    set_slide_size,
+)
 from .text_normalize import normalize_list_marker_spacing
 from .text_symbols import (
     ARROW_CHARS,
@@ -49,14 +54,16 @@ class _ArrowGeometry:
 _FONT_FALLBACKS = {
     "DejaVuSansMono": "Courier New",
     "DejaVuSansMono-Bold": "Courier New",
+    "DejaVuSansMono-Oblique": "Courier New",
     "STHeitiSC-Medium": "Microsoft YaHei",
     "SIL-Hei-Med-Jian": "Microsoft YaHei",
+    "NewCMMath-Book": "Cambria Math",
 }
 
 _CODE_FONT_FALLBACKS = {
     key.casefold(): value
     for key, value in _FONT_FALLBACKS.items()
-    if key.startswith("DejaVuSansMono")
+    if key.casefold().startswith("dejavusansmono")
 }
 
 
@@ -1078,6 +1085,7 @@ def render_page(
     apply_shape_alpha(output, alpha_specs)
     apply_round_rect_adjustments(output, rounded_adjustments)
     set_slide_size(output, page.width_pt, page.height_pt)
+    normalize_font_typefaces(output)
     return output
 
 
@@ -1122,4 +1130,5 @@ def render_document(document: DocumentModel, output: Path) -> Path:
     apply_round_rect_adjustments(output, rounded_adjustments)
     width_pt, height_pt = next(iter(dimensions))
     set_slide_size(output, width_pt, height_pt)
+    normalize_font_typefaces(output)
     return output

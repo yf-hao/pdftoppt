@@ -27,6 +27,12 @@ _XFRM_TAG = f"{{{_DRAWING_NS}}}xfrm"
 _PRST_GEOM_TAG = f"{{{_DRAWING_NS}}}prstGeom"
 _AV_LST_TAG = f"{{{_DRAWING_NS}}}avLst"
 _GD_TAG = f"{{{_DRAWING_NS}}}gd"
+_FONT_TYPEFACE_REPLACEMENTS = {
+    "Aptos Display": "Arial",
+    "Aptos": "Arial",
+    "NewCMMath-Book": "Cambria Math",
+    "DejaVuSansMono-Oblique": "Courier New",
+}
 
 
 def _rewrite_package(
@@ -73,6 +79,33 @@ def set_slide_size(path: Path, width_pt: float, height_pt: float) -> None:
             root.insert(0, slide_size)
         slide_size.set("cx", str(pt_to_emu(width_pt)))
         slide_size.set("cy", str(pt_to_emu(height_pt)))
+        return etree.tostring(
+            root,
+            xml_declaration=True,
+            encoding="UTF-8",
+            standalone=True,
+        )
+
+    _rewrite_package(path, transform)
+
+
+def normalize_font_typefaces(path: Path) -> None:
+    """Replace unsupported font names in all presentation XML parts."""
+
+    def transform(filename: str, data: bytes) -> bytes:
+        if not filename.startswith("ppt/") or not filename.endswith(".xml"):
+            return data
+        root = etree.fromstring(data)
+        changed = False
+        for node in root.iter():
+            typeface = node.get("typeface")
+            replacement = _FONT_TYPEFACE_REPLACEMENTS.get(typeface)
+            if replacement is None:
+                continue
+            node.set("typeface", replacement)
+            changed = True
+        if not changed:
+            return data
         return etree.tostring(
             root,
             xml_declaration=True,
